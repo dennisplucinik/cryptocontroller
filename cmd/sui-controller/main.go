@@ -31,6 +31,7 @@ func main() {
 	// Initialize Sui client
 	suiClient, err := sui.NewClient(&sui.Config{
 		RPCURL:         cfg.Sui.RPCURL,
+		FallbackRPCURL: cfg.Sui.FallbackRPCURL,
 		Network:        cfg.Sui.Network,
 		PackageID:      cfg.Sui.PackageID,
 		ModuleName:     cfg.Sui.ModuleName,

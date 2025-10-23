@@ -196,20 +196,42 @@ func (m *Monitor) pollEvents() error {
 
 	log.Printf("Found %d new PaymentComplete events", len(eventPage.Data))
 
-	// Process events in chronological order
+	processedCount := 0
+	skippedCount := 0
+
+	// Process events in chronological order with fast skipping of old events
 	for _, event := range eventPage.Data {
-		if err := m.processEvent(&event); err != nil {
+		// Always update cursor to move forward, regardless of processing
+		m.lastEventCursor = &event.Id
+
+		// ✅ Fast skip old events at cursor level (before expensive processing)
+		if event.TimestampMs != nil {
+			eventTimeMs := event.TimestampMs.Int64()
+			eventTime := time.Unix(eventTimeMs/1000, 0)
+			if time.Since(eventTime) > 10*time.Minute {
+				skippedCount++
+				continue // Skip old events but keep cursor moving
+			}
+		}
+
+		// Process only fresh events
+		if err := m.processEventFresh(&event); err != nil {
 			log.Printf("Error processing event %s: %v", event.Id.TxDigest.String(), err)
 			continue
 		}
+		processedCount++
 	}
 
-	// Update cursor to the last processed event
+	// Log efficiency metrics
 	if len(eventPage.Data) > 0 {
-		// Set cursor to the last event in this batch
 		lastEvent := eventPage.Data[len(eventPage.Data)-1]
-		m.lastEventCursor = &lastEvent.Id
-		log.Printf("📍 Updated cursor to event: %s", lastEvent.Id.TxDigest.String())
+		if skippedCount > 0 {
+			log.Printf("📍 Fast-skipped %d old events, processed %d fresh events. Cursor: %s", 
+				skippedCount, processedCount, lastEvent.Id.TxDigest.String())
+		} else if processedCount > 0 {
+			log.Printf("📍 Processed %d fresh events. Cursor: %s", 
+				processedCount, lastEvent.Id.TxDigest.String())
+		}
 	}
 
 	return nil
@@ -236,17 +258,39 @@ func (m *Monitor) processEvent(event *types.SuiEvent) error {
 
 	// ✅ CRITICAL: Validate this event against pending payments
 	pendingPayment, err := m.validatePaymentEvent(paymentEvent)
+	return m.handleValidatedPayment(pendingPayment, paymentEvent, err)
+}
+
+// processEventFresh processes fresh events without time filtering (already filtered)
+func (m *Monitor) processEventFresh(event *types.SuiEvent) error {
+	// Parse the PaymentComplete event
+	paymentEvent, err := m.client.ParsePaymentCompleteEvent(event)
 	if err != nil {
+		return fmt.Errorf("failed to parse payment event: %w", err)
+	}
+
+	log.Printf("Processing payment event for poem %d: %d micro-USDC (tx: %s)", 
+		paymentEvent.PoemID, paymentEvent.AmountPaid, paymentEvent.TxDigest)
+
+	// ✅ CRITICAL: Validate this event against pending payments
+	pendingPayment, err := m.validatePaymentEvent(paymentEvent)
+
+	return m.handleValidatedPayment(pendingPayment, paymentEvent, err)
+}
+
+// handleValidatedPayment handles common logic for processing validated payment events
+func (m *Monitor) handleValidatedPayment(pendingPayment *PendingPayment, paymentEvent *PaymentCompleteEvent, validationErr error) error {
+	if validationErr != nil {
 		// If no pending payment found, store as orphan event for later processing
-		if err.Error() == fmt.Sprintf("no pending payment found for transaction %s", paymentEvent.TxDigest) {
+		if validationErr.Error() == fmt.Sprintf("no pending payment found for transaction %s", paymentEvent.TxDigest) {
 			log.Printf("💤 Storing orphan event for tx %s (payment may arrive later)", paymentEvent.TxDigest)
 			m.orphanEventsMu.Lock()
 			m.orphanEvents[paymentEvent.TxDigest] = paymentEvent
 			m.orphanEventsMu.Unlock()
 			return nil // Don't treat as error, just defer processing
 		}
-		log.Printf("Payment validation failed for tx %s: %v", paymentEvent.TxDigest, err)
-		return err
+		log.Printf("Payment validation failed for tx %s: %v", paymentEvent.TxDigest, validationErr)
+		return validationErr
 	}
 
 	// ✅ Verify amounts and distribution
@@ -287,7 +331,7 @@ func (m *Monitor) processEvent(event *types.SuiEvent) error {
 
 	log.Printf("✅ Payment validated and processed: poem %d, payment_id %s (amount: %d, author: %d, system: %d)", 
 		paymentEvent.PoemID, pendingPayment.PaymentID, paymentEvent.AmountPaid, paymentEvent.AuthorReceived, paymentEvent.SystemReceived)
-
+	
 	return nil
 }
 

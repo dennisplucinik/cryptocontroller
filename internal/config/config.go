@@ -22,6 +22,7 @@ type RabbitMQConfig struct {
 type SuiConfig struct {
 	Network             string
 	RPCURL              string
+	FallbackRPCURL      string
 	PackageID           string
 	ModuleName          string
 	FunctionName        string
@@ -121,6 +122,8 @@ func loadSuiConfig() (SuiConfig, error) {
 		return SuiConfig{}, fmt.Errorf("SUI_RPC_URL is required")
 	}
 
+	fallbackRPCURL := os.Getenv("SUI_RPC_FALLBACK_URL")
+
 	packageID := getRequiredEnv("SUI_PACKAGE_ID")
 	if packageID == "" {
 		return SuiConfig{}, fmt.Errorf("SUI_PACKAGE_ID is required")
@@ -154,6 +157,7 @@ func loadSuiConfig() (SuiConfig, error) {
 	return SuiConfig{
 		Network:             network,
 		RPCURL:              rpcURL,
+		FallbackRPCURL:      fallbackRPCURL,
 		PackageID:           packageID,
 		ModuleName:          moduleName,
 		FunctionName:        functionName,

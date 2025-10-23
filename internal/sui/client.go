@@ -11,9 +11,11 @@ import (
 )
 
 type Client struct {
-	rpcClient   *client.Client
-	packageID   string
-	contractConfig *ContractConfig
+	rpcClient        *client.Client
+	fallbackClient   *client.Client
+	packageID        string
+	contractConfig   *ContractConfig
+	usingFallback    bool
 }
 
 type ContractConfig struct {
@@ -23,11 +25,12 @@ type ContractConfig struct {
 }
 
 type Config struct {
-	RPCURL     string
-	Network    string
-	PackageID  string
-	ModuleName string
-	FunctionName string
+	RPCURL         string
+	FallbackRPCURL string
+	Network        string
+	PackageID      string
+	ModuleName     string
+	FunctionName   string
 	TimeoutSeconds int
 }
 
@@ -53,7 +56,13 @@ func NewClient(config *Config) (*Client, error) {
 		return nil, fmt.Errorf("failed to connect to Sui RPC: %w", err)
 	}
 
-	// Timeout is handled per-request in v2
+	var fallbackClient *client.Client
+	if config.FallbackRPCURL != "" {
+		fallbackClient, err = client.Dial(config.FallbackRPCURL)
+		if err != nil {
+			fmt.Printf("Warning: Failed to connect to fallback RPC: %v\n", err)
+		}
+	}
 
 	contractConfig := &ContractConfig{
 		PackageID:    config.PackageID,
@@ -63,8 +72,10 @@ func NewClient(config *Config) (*Client, error) {
 
 	return &Client{
 		rpcClient:      rpcClient,
+		fallbackClient: fallbackClient,
 		packageID:      config.PackageID,
 		contractConfig: contractConfig,
+		usingFallback:  false,
 	}, nil
 }
 
@@ -97,7 +108,20 @@ func (c *Client) GetEvents(ctx context.Context, eventType string, cursor *types.
 	}
 
 	limitPtr := &limit
+	
+	// Try primary RPC first
 	result, err := c.rpcClient.QueryEvents(ctx, query, cursor, limitPtr, false)
+	if err != nil && c.fallbackClient != nil {
+		if !c.usingFallback {
+			fmt.Printf("Primary RPC failed (%v), trying fallback...\n", err)
+		}
+		result, err = c.fallbackClient.QueryEvents(ctx, query, cursor, limitPtr, false)
+		if err == nil && !c.usingFallback {
+			c.usingFallback = true
+			fmt.Println("Successfully switched to fallback RPC")
+		}
+	}
+	
 	return result, err
 }
 
